@@ -22,7 +22,9 @@ export const SOURCE_OPTIONS = [
     { value: "all", label: "全部源" },
     { value: "netease", label: "网易云音乐" },
     { value: "kuwo", label: "酷我音乐" },
-    { value: "tencent", label: "QQ音乐" }
+    { value: "tencent", label: "QQ音乐" },
+    { value: "kugou", label: "酷狗音乐" },
+    { value: "migu", label: "咪咕音乐" }
 ];
 
 export const RADAR_PLAYLISTS = [
@@ -243,8 +245,4 @@ export const API = {
 
     getPicUrl: (song) => {
         const signature = API.generateSignature();
-        return `${API.baseUrl}?types=pic&id=${song.pic_id}&source=${song.source || "netease"}&size=300&s=${signature}`;
-    }
-};
-
-Object.freeze(API);
+        return `${API.baseUrl}?types=pic&id=${song.pic_id

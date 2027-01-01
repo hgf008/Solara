@@ -127,6 +127,101 @@ async function proxyApiRequest(url: URL, request: Request, waitUntil?: (promise:
     return new Response("Missing types", { status: 400 });
   }
 
+
+  // ── 网易云官方接口直连（绕开 GD API 限流/宕机）──────────────────
+  const jsonResponse = (data: any, status = 200) =>
+    new Response(JSON.stringify(data), {
+      status,
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        "Access-Control-Allow-Origin": "*",
+        "Cache-Control": "public, max-age=300",
+        "X-Cache-Status": "MISS",
+        "Access-Control-Expose-Headers": "X-Cache-Status",
+      },
+    });
+  const neteaseFetch = async (path: string) => {
+    const res = await fetch(`https://music.163.com${path}`, {
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "Referer": "https://music.163.com/",
+        "Accept": "application/json",
+      },
+    });
+    if (!res.ok) throw new Error(`netease ${res.status}`);
+    return res.json();
+  };
+  try {
+    const reqTypes = apiUrl.searchParams.get("types");
+    const reqId = apiUrl.searchParams.get("id") || "";
+    if (reqTypes === "search") {
+      const name = apiUrl.searchParams.get("name") || "";
+      const count = Math.min(100, parseInt(apiUrl.searchParams.get("count") || "20", 10) || 20);
+      const pages = Math.max(1, parseInt(apiUrl.searchParams.get("pages") || "1", 10) || 1);
+      const data: any = await neteaseFetch(
+        `/api/cloudsearch/pc?s=${encodeURIComponent(name)}&type=1&offset=${(pages - 1) * count}&limit=${count}`
+      );
+      const songs = data?.result?.songs || [];
+      return jsonResponse(songs.map((song: any) => ({
+        id: String(song.id),
+        name: song.name,
+        artist: (song.ar || []).map((a: any) => a.name),
+        album: song.al?.name || "",
+        pic_id: String(song.id),
+        url_id: String(song.id),
+        lyric_id: String(song.id),
+        source: "netease",
+        pic: song.al?.picUrl || "",
+      })));
+    }
+    if (reqTypes === "url" && reqId) {
+      return jsonResponse({
+        url: `https://music.163.com/song/media/outer/url?id=${encodeURIComponent(reqId)}.mp3`,
+        br: 128,
+      });
+    }
+    if (reqTypes === "pic" && reqId) {
+      const data: any = await neteaseFetch(
+        `/api/song/detail/?id=${encodeURIComponent(reqId)}&ids=${encodeURIComponent(`[${reqId}]`)}`
+      );
+      const picUrl = data?.songs?.[0]?.album?.picUrl || "";
+      if (picUrl) return jsonResponse({ url: picUrl });
+    }
+    if (reqTypes === "lyric" && reqId) {
+      const data: any = await neteaseFetch(
+        `/api/song/lyric?id=${encodeURIComponent(reqId)}&lv=1&kv=1&tv=-1`
+      );
+      return jsonResponse({
+        lyric: data?.lrc?.lyric || "",
+        tlyric: data?.tlyric?.lyric || "",
+      });
+    }
+    if (reqTypes === "playlist" && reqId) {
+      const data: any = await neteaseFetch(
+        `/api/playlist/detail?id=${encodeURIComponent(reqId)}`
+      );
+      const tracks = data?.result?.tracks || [];
+      return jsonResponse({
+        playlist: {
+          tracks: tracks.map((t: any) => ({
+            id: t.id,
+            name: t.name,
+            ar: (t.artists || t.ar || []).map((a: any) => ({ name: a.name })),
+            al: {
+              name: t.album?.name || t.al?.name || "",
+              picUrl: t.album?.picUrl || t.al?.picUrl || "",
+              pic_str: String(t.id),
+              pic: t.id,
+            },
+          })),
+        },
+      });
+    }
+  } catch (err) {
+    console.warn("[Netease direct failed, fallback to GD]", err);
+  }
+  // ── 网易云直连结束，失败时走下面原 GD 逻辑 ───────────────────────
+
   // GD Studio API 目前只支持 netease / joox / bilibili，
   // kuwo、tencent 等旧源会直接返回 Unsupported source，导致前端提示搜索失败。
   // 统一映射到 netease，搜索结果的 id 与后续 url/pic/lyric 请求保持一致。

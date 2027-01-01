@@ -154,13 +154,51 @@ async function proxyApiRequest(url: URL, request: Request, waitUntil?: (promise:
     const reqTypes = apiUrl.searchParams.get("types");
     const reqId = apiUrl.searchParams.get("id") || "";
     if (reqTypes === "version") {
-      return jsonResponse({ version: "proxy-v9", neteaseDirect: true });
+      return jsonResponse({ version: "proxy-v11", neteaseDirect: true });
     }
     if (reqTypes === "search") {
       const name = apiUrl.searchParams.get("name") || "";
       const count = Math.min(100, parseInt(apiUrl.searchParams.get("count") || "20", 10) || 20);
       const pages = Math.max(1, parseInt(apiUrl.searchParams.get("pages") || "1", 10) || 1);
       const src = (apiUrl.searchParams.get("source") || "netease").toLowerCase();
+      if (src === "all") {
+        const origin = url.origin;
+        const fetchSrc = async (one: string) => {
+          try {
+            const r = await fetch(`${origin}/proxy?types=search&source=${one}&name=${encodeURIComponent(name)}&count=${count}&pages=${pages}&nocache=true`);
+            const d: any = await r.json();
+            return Array.isArray(d) ? d : [];
+          } catch { return []; }
+        };
+        const [ne, kw, qq] = await Promise.all([fetchSrc("netease"), fetchSrc("kuwo"), fetchSrc("tencent")]);
+        const merged: any[] = [];
+        const seen = new Set<string>();
+        const norm = (t: string) => String(t || "").toLowerCase().replace(/[\s\u3000·.,，。!！?？\-—–()（）\[\]【】]/g, "");
+        const push = (song: any) => {
+          const key = norm(song.name) + "|" + norm((song.artist || []).join("/"));
+          if (!song.name || seen.has(key)) return;
+          seen.add(key);
+          merged.push(song);
+        };
+        const maxLen = Math.max(ne.length, kw.length, qq.length);
+        for (let i = 0; i < maxLen; i++) {
+          if (ne[i]) push(ne[i]);
+          if (kw[i]) push(kw[i]);
+          if (qq[i]) push(qq[i]);
+        }
+        const kwNorm = norm(name);
+        merged.sort((a, b) => {
+          const score = (x: any) => {
+            const t = norm(x.name) + norm((x.artist || []).join(""));
+            if (norm(x.name) === kwNorm) return 0;
+            if (kwNorm.includes(norm(x.name)) && norm(x.name)) return 1;
+            if (t && kwNorm && (t.includes(kwNorm) || kwNorm.includes(t))) return 2;
+            return 3;
+          };
+          return score(a) - score(b);
+        });
+        return jsonResponse(merged.slice(0, count * 2));
+      }
       if (src === "kuwo") {
         const kwUrl = `https://search.kuwo.cn/r.s?client=kt&all=${encodeURIComponent(name)}&pn=${pages - 1}&rn=${count}&uid=794762570&ver=kwplayer_ar_9.2.2.1&vipver=1&show_copyright_off=1&newver=1&ft=music&cluster=0&strategy=2012&encoding=utf8&rformat=json&vermerge=1&mobi=1&issubtitle=1`;
         const data: any = await (await fetch(kwUrl, { headers: { "User-Agent": "Mozilla/5.0" } })).json();
@@ -218,6 +256,22 @@ async function proxyApiRequest(url: URL, request: Request, waitUntil?: (promise:
     if (reqTypes === "url" && reqId) {
       const src = (apiUrl.searchParams.get("source") || "netease").toLowerCase();
       const tryJson = async (fn: () => Promise<any>) => { try { return await fn(); } catch { return null; } };
+      const crossFallback = async (): Promise<Response | null> => {
+        const songName = apiUrl.searchParams.get("name") || "";
+        const songArtist = apiUrl.searchParams.get("artist") || "";
+        if (!songName || apiUrl.searchParams.get("xfallback") === "0") return null;
+        const norm = (t: string) => String(t || "").toLowerCase().replace(/[\s\u3000·.,，。!！?？\-—–()（）\[\]【】/]/g, "");
+        const others = ["kuwo", "tencent", "netease"].filter((x) => x !== src && !(src === "qq" && x === "tencent"));
+        for (const other of others) {
+          const list: any = await tryJson(async () => (await fetch(`${url.origin}/proxy?types=search&source=${other}&name=${encodeURIComponent(songName + " " + songArtist)}&count=10&pages=1&nocache=true`)).json());
+          if (!Array.isArray(list)) continue;
+          const hit = list.find((x: any) => norm(x.name) === norm(songName) && (!songArtist || (x.artist || []).some((a: string) => norm(a) && (norm(songArtist).includes(norm(a)) || norm(a).includes(norm(songArtist))))));
+          if (!hit) continue;
+          const d: any = await tryJson(async () => (await fetch(`${url.origin}/proxy?types=url&source=${other}&id=${encodeURIComponent(hit.id)}&xfallback=0&nocache=true`)).json());
+          if (d?.url && !String(d.url).includes("music.163.com/song/media/outer")) return jsonResponse({ url: d.url, br: d.br || 320, via: other });
+        }
+        return null;
+      };
       if (src === "kuwo" || src === "tencent" || src === "qq") {
         const plat = src === "kuwo" ? "kw" : "tx";
         let d: any = await tryJson(async () => (await fetch(`https://lxmusicapi.onrender.com/url/${plat}/${encodeURIComponent(reqId)}/320k`, { headers: { "X-Request-Key": "share-v3", "User-Agent": "lx-music-request/2.0" } })).json());
@@ -250,7 +304,7 @@ async function proxyApiRequest(url: URL, request: Request, waitUntil?: (promise:
             if (u && /^https?:\/\//.test(u)) return jsonResponse({ url: u, br: 320 });
           }
         }
-        return jsonResponse({ url: "", br: 0 }, 502);
+        return (await crossFallback()) || jsonResponse({ url: "", br: 0 }, 502);
       }
       // 1) qjqq
       let data: any = await tryJson(async () => {
@@ -279,7 +333,9 @@ async function proxyApiRequest(url: URL, request: Request, waitUntil?: (promise:
       // 3) lxmusicapi
       data = await tryJson(async () => (await fetch(`https://lxmusicapi.onrender.com/url/wy/${encodeURIComponent(reqId)}/320k`, { headers: { "X-Request-Key": "share-v3", "User-Agent": "lx-music-request/2.0" } })).json());
       if (data?.code === 0 && data?.url) return jsonResponse({ url: data.url, br: 320 });
-      // 4) official outer link
+      // 4) cross-platform fallback, then official outer link
+      const cross = await crossFallback();
+      if (cross) return cross;
       return jsonResponse({ url: `https://music.163.com/song/media/outer/url?id=${encodeURIComponent(reqId)}.mp3`, br: 128 });
     }
     if (reqTypes === "pic" && reqId) {
@@ -338,9 +394,9 @@ async function proxyApiRequest(url: URL, request: Request, waitUntil?: (promise:
       });
     }
   } catch (err: any) {
-    return jsonResponse({ error: "netease-direct-failed", detail: String(err?.message || err), version: "proxy-v9" }, 502);
+    return jsonResponse({ error: "netease-direct-failed", detail: String(err?.message || err), version: "proxy-v11" }, 502);
   }
-  return jsonResponse({ error: "unsupported types", version: "proxy-v9" }, 400);
+  return jsonResponse({ error: "unsupported types", version: "proxy-v11" }, 400);
 }
 
 export async function onRequest({ request, waitUntil, env }: { request: Request, waitUntil: (promise: Promise<any>) => void, env: any }): Promise<Response> {

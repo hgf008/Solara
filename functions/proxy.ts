@@ -154,7 +154,7 @@ async function proxyApiRequest(url: URL, request: Request, waitUntil?: (promise:
     const reqTypes = apiUrl.searchParams.get("types");
     const reqId = apiUrl.searchParams.get("id") || "";
     if (reqTypes === "version") {
-      return jsonResponse({ version: "proxy-v8", neteaseDirect: true });
+      return jsonResponse({ version: "proxy-v9", neteaseDirect: true });
     }
     if (reqTypes === "search") {
       const name = apiUrl.searchParams.get("name") || "";
@@ -237,9 +237,18 @@ async function proxyApiRequest(url: URL, request: Request, waitUntil?: (promise:
           d = await tryJson(async () => (await fetch(`https://www.kuwo.cn/api/v1/www/music/playUrl?mid=${encodeURIComponent(reqId)}&type=music&httpsStatus=1`, { headers: { "User-Agent": "Mozilla/5.0", "Referer": "https://www.kuwo.cn/" } })).json());
           if (d?.data?.url) return jsonResponse({ url: d.data.url, br: 128 });
         } else {
-          d = await tryJson(async () => (await fetch(`http://103.79.184.97/api/music/url?source=tx&songId=${encodeURIComponent(reqId)}&quality=320k&key=6C1F-53W0-GRKI-EVFG`, { headers: { "User-Agent": "Mozilla/5.0", "X-Card-Key": "6C1F-53W0-GRKI-EVFG" } })).json());
-          const u = d?.url || d?.data?.url;
-          if (u) return jsonResponse({ url: u, br: 320 });
+          const qqUrls = [
+            `https://api.vkeys.cn/v2/music/tencent/geturl?mid=${encodeURIComponent(reqId)}&quality=8`,
+            `https://api.vkeys.cn/music/tencent/song/link?mid=${encodeURIComponent(reqId)}&quality=8`,
+            `https://cyapi.top/API/qq_music.php?apikey=1ffdf5733f5d538760e63d7e46ba17438d9f7b9dfc18c51be1109386fd74c3a1&type=json&mid=${encodeURIComponent(reqId)}`,
+            `https://api-v2.yuafeng.cn/API/qqmusic.php?type=HQ&mid=${encodeURIComponent(reqId)}&apikey=3ff23523e47465224a3f48579acf41f241540ce04b6cc0b94164f37a5b6299d5`,
+            `http://103.79.184.97/api/music/url?source=tx&songId=${encodeURIComponent(reqId)}&quality=320k&key=6C1F-53W0-GRKI-EVFG`,
+          ];
+          for (const qqUrl of qqUrls) {
+            d = await tryJson(async () => (await fetch(qqUrl, { headers: { "User-Agent": "Mozilla/5.0", "X-Card-Key": "6C1F-53W0-GRKI-EVFG" } })).json());
+            const u = (typeof d?.data === "string" ? d.data : "") || d?.url || d?.data?.url || d?.data?.music || d?.music;
+            if (u && /^https?:\/\//.test(u)) return jsonResponse({ url: u, br: 320 });
+          }
         }
         return jsonResponse({ url: "", br: 0 }, 502);
       }
@@ -329,9 +338,9 @@ async function proxyApiRequest(url: URL, request: Request, waitUntil?: (promise:
       });
     }
   } catch (err: any) {
-    return jsonResponse({ error: "netease-direct-failed", detail: String(err?.message || err), version: "proxy-v8" }, 502);
+    return jsonResponse({ error: "netease-direct-failed", detail: String(err?.message || err), version: "proxy-v9" }, 502);
   }
-  return jsonResponse({ error: "unsupported types", version: "proxy-v8" }, 400);
+  return jsonResponse({ error: "unsupported types", version: "proxy-v9" }, 400);
 }
 
 export async function onRequest({ request, waitUntil, env }: { request: Request, waitUntil: (promise: Promise<any>) => void, env: any }): Promise<Response> {

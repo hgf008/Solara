@@ -1,4 +1,3 @@
-const DEFAULT_API_BASE_URL = "https://music-api.gdstudio.xyz/api.php";
 const KUWO_HOST_PATTERN = /(^|\.)kuwo\.cn$/i;
 const SAFE_RESPONSE_HEADERS = ["content-type", "cache-control", "accept-ranges", "content-length", "content-range", "etag", "last-modified", "expires"];
 
@@ -83,7 +82,7 @@ async function proxyKuwoAudio(targetUrl: string, request: Request): Promise<Resp
   });
 }
 
-async function proxyApiRequest(url: URL, request: Request, waitUntil?: (promise: Promise<any>) => void, apiBaseUrl: string = DEFAULT_API_BASE_URL): Promise<Response> {
+async function proxyApiRequest(url: URL, request: Request, waitUntil?: (promise: Promise<any>) => void, apiBaseUrl: string = "https://example.com/"): Promise<Response> {
   const cache = caches.default;
   
   // 构建缓存 Key（过滤掉随机签名 s 以及强制刷新标记 nocache，以便重试成功后能更新同一个缓存项）
@@ -155,7 +154,7 @@ async function proxyApiRequest(url: URL, request: Request, waitUntil?: (promise:
     const reqTypes = apiUrl.searchParams.get("types");
     const reqId = apiUrl.searchParams.get("id") || "";
     if (reqTypes === "version") {
-      return jsonResponse({ version: "proxy-v6", neteaseDirect: true });
+      return jsonResponse({ version: "proxy-v7", neteaseDirect: true });
     }
     if (reqTypes === "search") {
       const name = apiUrl.searchParams.get("name") || "";
@@ -247,95 +246,14 @@ async function proxyApiRequest(url: URL, request: Request, waitUntil?: (promise:
       });
     }
   } catch (err: any) {
-    return jsonResponse({ error: "netease-direct-failed", detail: String(err?.message || err), version: "proxy-v6" }, 502);
+    return jsonResponse({ error: "netease-direct-failed", detail: String(err?.message || err), version: "proxy-v7" }, 502);
   }
-  // ── 网易云直连结束，失败时走下面原 GD 逻辑 ───────────────────────
-
-  // GD Studio API 目前只支持 netease / joox / bilibili，
-  // kuwo、tencent 等旧源会直接返回 Unsupported source，导致前端提示搜索失败。
-  // 统一映射到 netease，搜索结果的 id 与后续 url/pic/lyric 请求保持一致。
-  const SUPPORTED_SOURCES = ["netease", "joox", "bilibili"];
-  const requestedSource = (apiUrl.searchParams.get("source") || "").toLowerCase();
-  if (requestedSource && !SUPPORTED_SOURCES.includes(requestedSource)) {
-    apiUrl.searchParams.set("source", "netease");
-  }
-
-  const fetchUpstream = async (targetUrl: URL) => {
-    const res = await fetch(targetUrl.toString(), {
-      headers: {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        "Accept": "application/json, text/plain, */*",
-        "Referer": "https://music.gdstudio.xyz/",
-        "Accept-Language": "zh-CN,zh;q=0.9",
-      },
-    });
-    return { res, text: await res.text() };
-  };
-
-  let { res: upstream, text: responseText } = await fetchUpstream(apiUrl);
-
-  // 上游限流/故障（503）或返回 error 时，搜索自动回退到 netease 再试一次
-  const upstreamFailed =
-    upstream.status >= 500 ||
-    responseText.includes('"error"') ||
-    responseText.includes('"status":0');
-  if (
-    upstreamFailed &&
-    apiUrl.searchParams.get("types") === "search" &&
-    apiUrl.searchParams.get("source") !== "netease"
-  ) {
-    const fallbackUrl = new URL(apiUrl.toString());
-    fallbackUrl.searchParams.set("source", "netease");
-    const fallback = await fetchUpstream(fallbackUrl);
-    if (fallback.res.status === 200 && !fallback.text.includes('"error"')) {
-      upstream = fallback.res;
-      responseText = fallback.text;
-    }
-  }
-  const headers = createCorsHeaders(upstream.headers);
-  if (!headers.has("Content-Type")) {
-    headers.set("Content-Type", "application/json; charset=utf-8");
-  }
-
-  headers.set("X-Cache-Status", "MISS");
-  headers.set("Access-Control-Expose-Headers", "X-Cache-Status");
-
-  // 判断是否应该缓存：必须是 200 状态，且内容不能是空数组或包含错误标识，且未指定强制刷新
-  const isSearch = url.searchParams.get("types") === "search";
-  const isEmptyResult = responseText.trim() === "[]";
-  const isError = responseText.includes('"error"') || responseText.includes('"status":0');
-  
-  let shouldCache = upstream.status === 200 && request.method === "GET" && !isError && !bypassCache;
-  
-  // 如果是搜索请求且结果为空，通常是 API 繁忙或异常，不建议长缓存
-  if (isSearch && isEmptyResult) {
-    shouldCache = false;
-  }
-
-  if (shouldCache) {
-    headers.set("Cache-Control", "public, s-maxage=300, max-age=300");
-  } else {
-    headers.set("Cache-Control", "no-store, no-cache, must-revalidate");
-  }
-
-  const response = new Response(responseText, {
-    status: upstream.status,
-    statusText: upstream.statusText,
-    headers,
-  });
-
-  // 写入缓存（不阻塞主流程）
-  if (shouldCache && waitUntil) {
-    waitUntil(cache.put(cacheKey, response.clone()));
-    console.log(`[Cache PUT] Saved to cache: ${url.toString()}`);
-  }
-
-  return response;
+  return jsonResponse({ error: "unsupported types", version: "proxy-v7" }, 400);
 }
 
 export async function onRequest({ request, waitUntil, env }: { request: Request, waitUntil: (promise: Promise<any>) => void, env: any }): Promise<Response> {
   // 优先使用环境变量中配置的 API 地址，CF 部署未设置时 fallback 到默认节点
-  const apiBaseUrl = (typeof env?.API_BASE_URL === "string" && env.API_BASE_URL) ? env.API_BASE_URL : DEFAULT_API_BASE_URL;
+  const apiBaseUrl = "https://example.com/";
   if (request.method === "OPTIONS") {
     return handleOptions();
   }

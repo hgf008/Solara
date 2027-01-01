@@ -154,30 +154,95 @@ async function proxyApiRequest(url: URL, request: Request, waitUntil?: (promise:
     const reqTypes = apiUrl.searchParams.get("types");
     const reqId = apiUrl.searchParams.get("id") || "";
     if (reqTypes === "version") {
-      return jsonResponse({ version: "proxy-v7", neteaseDirect: true });
+      return jsonResponse({ version: "proxy-v8", neteaseDirect: true });
     }
     if (reqTypes === "search") {
       const name = apiUrl.searchParams.get("name") || "";
       const count = Math.min(100, parseInt(apiUrl.searchParams.get("count") || "20", 10) || 20);
       const pages = Math.max(1, parseInt(apiUrl.searchParams.get("pages") || "1", 10) || 1);
+      const src = (apiUrl.searchParams.get("source") || "netease").toLowerCase();
+      if (src === "kuwo") {
+        const kwUrl = `https://search.kuwo.cn/r.s?client=kt&all=${encodeURIComponent(name)}&pn=${pages - 1}&rn=${count}&uid=794762570&ver=kwplayer_ar_9.2.2.1&vipver=1&show_copyright_off=1&newver=1&ft=music&cluster=0&strategy=2012&encoding=utf8&rformat=json&vermerge=1&mobi=1&issubtitle=1`;
+        const data: any = await (await fetch(kwUrl, { headers: { "User-Agent": "Mozilla/5.0" } })).json();
+        const list = data?.abslist || [];
+        return jsonResponse(list.map((song: any) => {
+          const rid = String(song.MUSICRID || "").replace("MUSIC_", "") || String(song.DC_TARGETID || "");
+          const picShort = song.web_albumpic_short || "";
+          return {
+            id: rid, name: song.SONGNAME || song.NAME || "",
+            artist: [song.ARTIST || ""], album: song.ALBUM || "",
+            pic_id: picShort, url_id: rid, lyric_id: rid, source: "kuwo",
+            pic: picShort ? `https://img1.kuwo.cn/star/albumcover/${picShort}` : "",
+          };
+        }));
+      }
+      if (src === "tencent" || src === "qq") {
+        let list: any[] = [];
+        try {
+          const r = await fetch("https://u.y.qq.com/cgi-bin/musicu.fcg", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "User-Agent": "Mozilla/5.0", "Referer": "https://y.qq.com/" },
+            body: JSON.stringify({ comm: { ct: 24, cv: 0 }, req: { method: "DoSearchForQQMusicDesktop", module: "music.search.SearchCgiService", param: { num_per_page: count, page_num: pages, query: name, search_type: 0 } } }),
+          });
+          const data: any = await r.json();
+          list = data?.req?.data?.body?.song?.list || [];
+          if (list.length) {
+            return jsonResponse(list.map((song: any) => ({
+              id: song.mid, name: song.name,
+              artist: (song.singer || []).map((a: any) => a.name),
+              album: song.album?.name || "",
+              pic_id: song.album?.mid || "", url_id: song.mid, lyric_id: song.mid, source: "tencent",
+              pic: song.album?.mid ? `https://y.gtimg.cn/music/photo_new/T002R300x300M000${song.album.mid}.jpg` : "",
+            })));
+          }
+        } catch {}
+        const sb: any = await (await fetch(`https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg?key=${encodeURIComponent(name)}&format=json&g_tk=5381`, { headers: { "User-Agent": "Mozilla/5.0", "Referer": "https://y.qq.com/" } })).json();
+        list = sb?.data?.song?.itemlist || [];
+        return jsonResponse(list.map((song: any) => ({
+          id: song.mid, name: song.name, artist: [song.singer || ""], album: "",
+          pic_id: "", url_id: song.mid, lyric_id: song.mid, source: "tencent", pic: "",
+        })));
+      }
       const data: any = await neteaseFetch(
         `/api/cloudsearch/pc?s=${encodeURIComponent(name)}&type=1&offset=${(pages - 1) * count}&limit=${count}`
       );
       const songs = data?.result?.songs || [];
       return jsonResponse(songs.map((song: any) => ({
-        id: String(song.id),
-        name: song.name,
+        id: String(song.id), name: song.name,
         artist: (song.ar || []).map((a: any) => a.name),
         album: song.al?.name || "",
-        pic_id: String(song.id),
-        url_id: String(song.id),
-        lyric_id: String(song.id),
-        source: "netease",
-        pic: song.al?.picUrl || "",
+        pic_id: String(song.id), url_id: String(song.id), lyric_id: String(song.id),
+        source: "netease", pic: song.al?.picUrl || "",
       })));
     }
     if (reqTypes === "url" && reqId) {
+      const src = (apiUrl.searchParams.get("source") || "netease").toLowerCase();
       const tryJson = async (fn: () => Promise<any>) => { try { return await fn(); } catch { return null; } };
+      if (src === "kuwo" || src === "tencent" || src === "qq") {
+        const plat = src === "kuwo" ? "kw" : "tx";
+        let d: any = await tryJson(async () => (await fetch(`https://lxmusicapi.onrender.com/url/${plat}/${encodeURIComponent(reqId)}/320k`, { headers: { "X-Request-Key": "share-v3", "User-Agent": "lx-music-request/2.0" } })).json());
+        if (d?.code === 0 && d?.url) return jsonResponse({ url: d.url, br: 320 });
+        if (plat === "kw") {
+          for (const host of ["https://yy.kxwa.top/lx/api/", "https://yy.zddyr.top/lx/api/"]) {
+            const qs = `source=kw&songmid=${encodeURIComponent(reqId)}&quality=320k&name=&singer=&albumName=&interval=`;
+            d = await tryJson(async () => (await fetch(`${host}?${qs}`, { headers: { "User-Agent": "Mozilla/5.0" } })).json());
+            if (d?.code === 200 && (d.url || d.data?.url)) return jsonResponse({ url: d.url || d.data.url, br: 320 });
+            const deviceId = "lx-" + Math.random().toString(36).slice(2, 10);
+            const tok: any = await tryJson(async () => (await fetch(`${host}token.php?device_id=${deviceId}`, { headers: { "User-Agent": "lx-music", "X-Client": "LX-Music-Mobile" } })).json());
+            if (tok?.data?.token) {
+              d = await tryJson(async () => (await fetch(`${host}?${qs}`, { headers: { "User-Agent": "Mozilla/5.0", "X-Token": tok.data.token, "X-Client": "LX-Music-Mobile" } })).json());
+              if (d?.code === 200 && (d.url || d.data?.url)) return jsonResponse({ url: d.url || d.data.url, br: 320 });
+            }
+          }
+          d = await tryJson(async () => (await fetch(`https://www.kuwo.cn/api/v1/www/music/playUrl?mid=${encodeURIComponent(reqId)}&type=music&httpsStatus=1`, { headers: { "User-Agent": "Mozilla/5.0", "Referer": "https://www.kuwo.cn/" } })).json());
+          if (d?.data?.url) return jsonResponse({ url: d.data.url, br: 128 });
+        } else {
+          d = await tryJson(async () => (await fetch(`http://103.79.184.97/api/music/url?source=tx&songId=${encodeURIComponent(reqId)}&quality=320k&key=6C1F-53W0-GRKI-EVFG`, { headers: { "User-Agent": "Mozilla/5.0", "X-Card-Key": "6C1F-53W0-GRKI-EVFG" } })).json());
+          const u = d?.url || d?.data?.url;
+          if (u) return jsonResponse({ url: u, br: 320 });
+        }
+        return jsonResponse({ url: "", br: 0 }, 502);
+      }
       // 1) qjqq
       let data: any = await tryJson(async () => {
         const r = await fetch("https://metings.qjqq.cn/Song_V1", {
@@ -209,6 +274,9 @@ async function proxyApiRequest(url: URL, request: Request, waitUntil?: (promise:
       return jsonResponse({ url: `https://music.163.com/song/media/outer/url?id=${encodeURIComponent(reqId)}.mp3`, br: 128 });
     }
     if (reqTypes === "pic" && reqId) {
+      const picSrc = (apiUrl.searchParams.get("source") || "").toLowerCase();
+      if (picSrc === "kuwo") return jsonResponse({ url: `https://img1.kuwo.cn/star/albumcover/${reqId}` });
+      if (picSrc === "tencent" || picSrc === "qq") return jsonResponse({ url: `https://y.gtimg.cn/music/photo_new/T002R300x300M000${reqId}.jpg` });
       const data: any = await neteaseFetch(
         `/api/song/detail/?id=${encodeURIComponent(reqId)}&ids=${encodeURIComponent(`[${reqId}]`)}`
       );
@@ -216,6 +284,21 @@ async function proxyApiRequest(url: URL, request: Request, waitUntil?: (promise:
       if (picUrl) return jsonResponse({ url: picUrl });
     }
     if (reqTypes === "lyric" && reqId) {
+      const lyrSrc = (apiUrl.searchParams.get("source") || "").toLowerCase();
+      if (lyrSrc === "kuwo") {
+        const d: any = await (await fetch(`https://m.kuwo.cn/newh5/singles/songinfoandlrc?musicId=${encodeURIComponent(reqId)}`, { headers: { "User-Agent": "Mozilla/5.0" } })).json();
+        const lines = (d?.data?.lrclist || []).map((l: any) => {
+          const t = parseFloat(l.time || "0");
+          const mm = String(Math.floor(t / 60)).padStart(2, "0");
+          const ss = (t % 60).toFixed(2).padStart(5, "0");
+          return `[${mm}:${ss}]${l.lineLyric || ""}`;
+        });
+        return jsonResponse({ lyric: lines.join("\n"), tlyric: "" });
+      }
+      if (lyrSrc === "tencent" || lyrSrc === "qq") {
+        const d: any = await (await fetch(`https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=${encodeURIComponent(reqId)}&format=json&nobase64=1&g_tk=5381`, { headers: { "User-Agent": "Mozilla/5.0", "Referer": "https://y.qq.com/portal/player.html" } })).json();
+        return jsonResponse({ lyric: d?.lyric || "", tlyric: d?.trans || "" });
+      }
       const data: any = await neteaseFetch(
         `/api/song/lyric?id=${encodeURIComponent(reqId)}&lv=1&kv=1&tv=-1`
       );
@@ -246,9 +329,9 @@ async function proxyApiRequest(url: URL, request: Request, waitUntil?: (promise:
       });
     }
   } catch (err: any) {
-    return jsonResponse({ error: "netease-direct-failed", detail: String(err?.message || err), version: "proxy-v7" }, 502);
+    return jsonResponse({ error: "netease-direct-failed", detail: String(err?.message || err), version: "proxy-v8" }, 502);
   }
-  return jsonResponse({ error: "unsupported types", version: "proxy-v7" }, 400);
+  return jsonResponse({ error: "unsupported types", version: "proxy-v8" }, 400);
 }
 
 export async function onRequest({ request, waitUntil, env }: { request: Request, waitUntil: (promise: Promise<any>) => void, env: any }): Promise<Response> {

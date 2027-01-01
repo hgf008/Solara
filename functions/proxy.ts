@@ -155,7 +155,7 @@ async function proxyApiRequest(url: URL, request: Request, waitUntil?: (promise:
     const reqTypes = apiUrl.searchParams.get("types");
     const reqId = apiUrl.searchParams.get("id") || "";
     if (reqTypes === "version") {
-      return jsonResponse({ version: "proxy-v4", neteaseDirect: true });
+      return jsonResponse({ version: "proxy-v5", neteaseDirect: true });
     }
     if (reqTypes === "search") {
       const name = apiUrl.searchParams.get("name") || "";
@@ -178,6 +178,15 @@ async function proxyApiRequest(url: URL, request: Request, waitUntil?: (promise:
       })));
     }
     if (reqTypes === "url" && reqId) {
+      try {
+        const lxRes = await fetch(`https://lxmusicapi.onrender.com/url/wy/${encodeURIComponent(reqId)}/320k`, {
+          headers: { "X-Request-Key": "share-v3", "User-Agent": "lx-music-request/2.0" },
+        });
+        const lxData: any = await lxRes.json();
+        if (lxData?.code === 0 && lxData?.url) {
+          return jsonResponse({ url: lxData.url, br: 320 });
+        }
+      } catch {}
       return jsonResponse({
         url: `https://music.163.com/song/media/outer/url?id=${encodeURIComponent(reqId)}.mp3`,
         br: 128,
@@ -221,7 +230,7 @@ async function proxyApiRequest(url: URL, request: Request, waitUntil?: (promise:
       });
     }
   } catch (err: any) {
-    return jsonResponse({ error: "netease-direct-failed", detail: String(err?.message || err), version: "proxy-v4" }, 502);
+    return jsonResponse({ error: "netease-direct-failed", detail: String(err?.message || err), version: "proxy-v5" }, 502);
   }
   // ── 网易云直连结束，失败时走下面原 GD 逻辑 ───────────────────────
 

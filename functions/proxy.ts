@@ -155,7 +155,7 @@ async function proxyApiRequest(url: URL, request: Request, waitUntil?: (promise:
     const reqTypes = apiUrl.searchParams.get("types");
     const reqId = apiUrl.searchParams.get("id") || "";
     if (reqTypes === "version") {
-      return jsonResponse({ version: "proxy-v5", neteaseDirect: true });
+      return jsonResponse({ version: "proxy-v6", neteaseDirect: true });
     }
     if (reqTypes === "search") {
       const name = apiUrl.searchParams.get("name") || "";
@@ -178,19 +178,36 @@ async function proxyApiRequest(url: URL, request: Request, waitUntil?: (promise:
       })));
     }
     if (reqTypes === "url" && reqId) {
-      try {
-        const lxRes = await fetch(`https://lxmusicapi.onrender.com/url/wy/${encodeURIComponent(reqId)}/320k`, {
-          headers: { "X-Request-Key": "share-v3", "User-Agent": "lx-music-request/2.0" },
+      const tryJson = async (fn: () => Promise<any>) => { try { return await fn(); } catch { return null; } };
+      // 1) qjqq
+      let data: any = await tryJson(async () => {
+        const r = await fetch("https://metings.qjqq.cn/Song_V1", {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded", "User-Agent": "Mozilla/5.0" },
+          body: `url=${encodeURIComponent(reqId)}&level=exhigh&type=json`,
         });
-        const lxData: any = await lxRes.json();
-        if (lxData?.code === 0 && lxData?.url) {
-          return jsonResponse({ url: lxData.url, br: 320 });
-        }
-      } catch {}
-      return jsonResponse({
-        url: `https://music.163.com/song/media/outer/url?id=${encodeURIComponent(reqId)}.mp3`,
-        br: 128,
+        return r.json();
       });
+      if (data?.data?.url) return jsonResponse({ url: data.data.url, br: 320 });
+      if (data?.url) return jsonResponse({ url: data.url, br: 320 });
+      // 2) xinghai (with token retry)
+      for (const host of ["https://yy.kxwa.top/lx/api/", "https://yy.zddyr.top/lx/api/"]) {
+        const qs = `source=netease&songmid=${encodeURIComponent(reqId)}&quality=320k`;
+        data = await tryJson(async () => (await fetch(`${host}?${qs}`, { headers: { "User-Agent": "Mozilla/5.0" } })).json());
+        if (data?.code === 200 && (data.url || data.data?.url)) return jsonResponse({ url: data.url || data.data.url, br: 320 });
+        const deviceId = "lx-" + Math.random().toString(36).slice(2, 10);
+        const tok: any = await tryJson(async () => (await fetch(`${host}token.php?device_id=${deviceId}`, { headers: { "User-Agent": "lx-music", "X-Client": "LX-Music-Mobile" } })).json());
+        const token = tok?.data?.token;
+        if (token) {
+          data = await tryJson(async () => (await fetch(`${host}?${qs}`, { headers: { "User-Agent": "Mozilla/5.0", "X-Token": token, "X-Client": "LX-Music-Mobile" } })).json());
+          if (data?.code === 200 && (data.url || data.data?.url)) return jsonResponse({ url: data.url || data.data.url, br: 320 });
+        }
+      }
+      // 3) lxmusicapi
+      data = await tryJson(async () => (await fetch(`https://lxmusicapi.onrender.com/url/wy/${encodeURIComponent(reqId)}/320k`, { headers: { "X-Request-Key": "share-v3", "User-Agent": "lx-music-request/2.0" } })).json());
+      if (data?.code === 0 && data?.url) return jsonResponse({ url: data.url, br: 320 });
+      // 4) official outer link
+      return jsonResponse({ url: `https://music.163.com/song/media/outer/url?id=${encodeURIComponent(reqId)}.mp3`, br: 128 });
     }
     if (reqTypes === "pic" && reqId) {
       const data: any = await neteaseFetch(
@@ -230,7 +247,7 @@ async function proxyApiRequest(url: URL, request: Request, waitUntil?: (promise:
       });
     }
   } catch (err: any) {
-    return jsonResponse({ error: "netease-direct-failed", detail: String(err?.message || err), version: "proxy-v5" }, 502);
+    return jsonResponse({ error: "netease-direct-failed", detail: String(err?.message || err), version: "proxy-v6" }, 502);
   }
   // ── 网易云直连结束，失败时走下面原 GD 逻辑 ───────────────────────
 

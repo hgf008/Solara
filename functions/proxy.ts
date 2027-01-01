@@ -127,14 +127,47 @@ async function proxyApiRequest(url: URL, request: Request, waitUntil?: (promise:
     return new Response("Missing types", { status: 400 });
   }
 
-  const upstream = await fetch(apiUrl.toString(), {
-    headers: {
-      "User-Agent": "Meting/1.5.0",
-      "Accept": "application/json",
-    },
-  });
+  // GD Studio API 目前只支持 netease / joox / bilibili，
+  // kuwo、tencent 等旧源会直接返回 Unsupported source，导致前端提示搜索失败。
+  // 统一映射到 netease，搜索结果的 id 与后续 url/pic/lyric 请求保持一致。
+  const SUPPORTED_SOURCES = ["netease", "joox", "bilibili"];
+  const requestedSource = (apiUrl.searchParams.get("source") || "").toLowerCase();
+  if (requestedSource && !SUPPORTED_SOURCES.includes(requestedSource)) {
+    apiUrl.searchParams.set("source", "netease");
+  }
 
-  const responseText = await upstream.text();
+  const fetchUpstream = async (targetUrl: URL) => {
+    const res = await fetch(targetUrl.toString(), {
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "Accept": "application/json, text/plain, */*",
+        "Referer": "https://music.gdstudio.xyz/",
+        "Accept-Language": "zh-CN,zh;q=0.9",
+      },
+    });
+    return { res, text: await res.text() };
+  };
+
+  let { res: upstream, text: responseText } = await fetchUpstream(apiUrl);
+
+  // 上游限流/故障（503）或返回 error 时，搜索自动回退到 netease 再试一次
+  const upstreamFailed =
+    upstream.status >= 500 ||
+    responseText.includes('"error"') ||
+    responseText.includes('"status":0');
+  if (
+    upstreamFailed &&
+    apiUrl.searchParams.get("types") === "search" &&
+    apiUrl.searchParams.get("source") !== "netease"
+  ) {
+    const fallbackUrl = new URL(apiUrl.toString());
+    fallbackUrl.searchParams.set("source", "netease");
+    const fallback = await fetchUpstream(fallbackUrl);
+    if (fallback.res.status === 200 && !fallback.text.includes('"error"')) {
+      upstream = fallback.res;
+      responseText = fallback.text;
+    }
+  }
   const headers = createCorsHeaders(upstream.headers);
   if (!headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json; charset=utf-8");

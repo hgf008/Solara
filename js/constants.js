@@ -19,6 +19,7 @@ export const EXPLORE_RADAR_GENRES = [
 ];
 
 export const SOURCE_OPTIONS = [
+    { value: "all", label: "全部源" },
     { value: "netease", label: "网易云音乐" },
     { value: "kuwo", label: "酷我音乐" },
     { value: "tencent", label: "QQ音乐" }
@@ -231,7 +232,8 @@ export const API = {
 
     getSongUrl: (song, quality = "320") => {
         const signature = API.generateSignature();
-        return `${API.baseUrl}?types=url&id=${song.id}&source=${song.source || "netease"}&br=${quality}&s=${signature}`;
+        const artist = Array.isArray(song.artist) ? song.artist.join("/") : (song.artist || "");
+        return `${API.baseUrl}?types=url&id=${song.id}&source=${song.source || "netease"}&br=${quality}&name=${encodeURIComponent(song.name || "")}&artist=${encodeURIComponent(artist)}&s=${signature}`;
     },
 
     getLyric: (song) => {

@@ -141,7 +141,7 @@ async function proxyApiRequest(url: URL, request: Request, waitUntil?: (promise:
       },
     });
   const neteaseFetch = async (path: string) => {
-    const res = await fetch(`https://music.163.com${path}`, {
+    const res = await fetch(`https://interface.music.163.com${path}`, {
       headers: {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
         "Referer": "https://music.163.com/",
@@ -154,6 +154,9 @@ async function proxyApiRequest(url: URL, request: Request, waitUntil?: (promise:
   try {
     const reqTypes = apiUrl.searchParams.get("types");
     const reqId = apiUrl.searchParams.get("id") || "";
+    if (reqTypes === "version") {
+      return jsonResponse({ version: "proxy-v4", neteaseDirect: true });
+    }
     if (reqTypes === "search") {
       const name = apiUrl.searchParams.get("name") || "";
       const count = Math.min(100, parseInt(apiUrl.searchParams.get("count") || "20", 10) || 20);
@@ -217,8 +220,8 @@ async function proxyApiRequest(url: URL, request: Request, waitUntil?: (promise:
         },
       });
     }
-  } catch (err) {
-    console.warn("[Netease direct failed, fallback to GD]", err);
+  } catch (err: any) {
+    return jsonResponse({ error: "netease-direct-failed", detail: String(err?.message || err), version: "proxy-v4" }, 502);
   }
   // ── 网易云直连结束，失败时走下面原 GD 逻辑 ───────────────────────
 
